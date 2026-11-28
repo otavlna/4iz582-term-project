@@ -86,6 +86,7 @@ warnings.filterwarnings("ignore", message="A worker stopped while some jobs were
 SEED = 42
 N_SAMPLE = 20_000                      # rows in the stratified sample (section 2)
 EMB_DIM = 1024                         # embedding dimensions kept in the cache (section 6)
+EMB_DECIMALS = 2                       # cache precision: keeps the ZIP under the 20 MiB INSIS limit (section 9.3)
 N_JOBS = 1                             # no parallel CV workers: they stall on jupyter.vse.cz
 from threadpoolctl import threadpool_limits   # ships with scikit-learn
 threadpool_limits(2)                   # cap OpenMP/BLAS threads; the server reports more cores than a user gets
@@ -510,7 +511,7 @@ def get_embeddings(frame):
         print(f"requesting {len(todo):,} embeddings from {BASE_URL} ({EMBED_MODEL}) ...")
         vecs, stats = embed_api(todo["text"].tolist())
         new = pd.concat([todo[["review_id"]].reset_index(drop=True),
-                         pd.DataFrame(vecs.round(5), columns=emb_cols)], axis=1)
+                         pd.DataFrame(vecs.round(EMB_DECIMALS), columns=emb_cols)], axis=1)
         cache = pd.concat([cache, new], ignore_index=True)
         cache.to_csv(EMB_CSV, index=False, compression="gzip")
         stats.update(model=EMBED_MODEL, rows=len(todo), kept_dim=EMB_DIM, date=time.strftime("%Y-%m-%d"))
@@ -554,7 +555,7 @@ for j in nn:
 """)
 
 md(r"""
-Reviews of the same class are only slightly more similar on average (≈ 0.59 vs. ≈ 0.57): an embedding encodes the
+Reviews of the same class are only slightly more similar on average (≈ 0.585 vs. ≈ 0.562): an embedding encodes the
 *topic* of a review (pay, management, work-life balance) at least as strongly as its *verdict*. The nearest neighbours
 confirm this — they talk about the same things, with mixed verdicts. The verdict is therefore not a single direction
 that cosine similarity picks up; a classifier has to find it, which is what section 7 does.
@@ -882,7 +883,12 @@ pd.DataFrame(dim_rows).set_index("dimensions").T
 md(r"""
 Performance grows up to 512–1 024 dimensions and flattens. During development we also ran the full 2 560-dimensional
 vectors with the same protocol (C = 0.01): CV ROC AUC 0.904, i.e. no better than 1 024 dimensions, which is why only
-1 024 are cached (48 MB instead of ~120 MB).
+1 024 are cached.
+
+**Precision of the cache.** INSIS accepts at most 20 MiB per submission. With 5 decimals the cache alone took
+46 MiB, so it is stored with `EMB_DECIMALS = 2` (14 MiB). Before rounding we checked the effect with a 5-fold
+firm-grouped CV of the embeddings-only logistic regression on the whole sample: ROC AUC 0.9104 with 5 decimals and 0.9098
+with 2 decimals. Halving the dimensions instead (512, 5 decimals, 24 MiB) would have cost more (0.9065) and still not fit.
 """)
 
 md(r"""
@@ -943,8 +949,8 @@ md(r"""
 - **The task is learnable from text alone.** Every text model ranks reviews far better than chance; the excluded
   `overall_rating` would do better still, but only because it restates the verdict (section 5.3).
 - **Embeddings beat TF-IDF, consistently but modestly.** With logistic regression the test ROC AUC rises from 0.894
-  to 0.906 (bootstrap 95 % interval of the difference +0.004 to +0.019) and the average precision of class *x* from
-  0.802 to 0.827; with gradient boosting the gain is similar (+0.011 AUC, +0.036 AP). The cross-validated ranking on
+  to 0.905 (bootstrap 95 % interval of the difference +0.003 to +0.018) and the average precision of class *x* from
+  0.802 to 0.827; with gradient boosting the gain is similar (+0.009 AUC, +0.033 AP). The cross-validated ranking on
   the training part was the same, so the model was selected without looking at the test set.
 - **The gain is largest with little labelled data** (9.2): with 320 labelled reviews the embeddings reach CV AUC 0.87
   against 0.81 for TF-IDF; with 10 700 reviews the gap shrinks to about 0.013. Pre-training substitutes for labels — the
@@ -954,9 +960,9 @@ md(r"""
   already carry most of what the words do.
 - **Linear models are enough.** On both representations logistic regression is better than gradient boosting at a
   fraction of the training time; high-dimensional text features are close to linearly separable.
-- **Threshold.** Moving the threshold from 0.5 to about 0.70 (chosen on out-of-fold training predictions) raises the
-  recall of the non-recommending class to 0.81 and balanced accuracy from 0.800 to 0.825, at the cost of 2 points of
-  accuracy (0.851 → 0.832) — both clearly above the majority baseline of 0.709.
+- **Threshold.** Moving the threshold from 0.5 to about 0.68 (chosen on out-of-fold training predictions) raises the
+  recall of the non-recommending class to 0.79 and balanced accuracy from 0.799 to 0.823, at the cost of 1.5 points of
+  accuracy (0.851 → 0.836) — both clearly above the majority baseline of 0.709.
 - **Errors** (9.4): TF-IDF is misled when authors write complaints into the *pros* field (any word there pushes the
   score up) or negate a positive word ("Don't Recommend"); the embeddings read the meaning. The embeddings in turn fail
   on short reviews with harsh *cons* whose author still recommends ("Great people … Careers dont exist") — genuinely
